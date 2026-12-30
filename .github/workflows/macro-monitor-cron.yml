@@ -1,0 +1,40 @@
+name: Macro Wealth Monitor (Scheduled)
+
+on:
+  schedule:
+    # 北京时间 08:30 与 20:30（工作日每日两次自动更新全球宏观与100万理财方案）
+    - cron: '30 0 * * 1-5'
+    - cron: '30 12 * * 1-5'
+  workflow_dispatch:
+
+jobs:
+  run-macro-monitor:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Run Macro Monitor & Push to Supabase
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL || 'https://izfqqdjrglsqxoikoqqy.supabase.co' }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+        run: |
+          if [ -n "$SUPABASE_SERVICE_ROLE_KEY" ]; then
+            python3 engine/run_monitor.py --push --output latest_report.json
+          else
+            echo "[WARN] 未配置 SUPABASE_SERVICE_ROLE_KEY，仅执行本地演练并产出 Artifact"
+            python3 engine/run_monitor.py --output latest_report.json
+          fi
+
+      - name: Upload Latest Macro Report Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: macro-wealth-latest-report
+          path: latest_report.json

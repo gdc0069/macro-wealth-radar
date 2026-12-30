@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+*.apk
+*.ipa
+*.keystore
+*.jks
+android-app/build/
+ios-app/build/
+ios-app/Payload/
+ios-app/*.xcodeproj/
+latest_report.json
+.env
