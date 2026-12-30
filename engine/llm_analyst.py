@@ -8,31 +8,64 @@ import urllib.error
 import urllib.request
 from typing import Any
 
+# 遵循用户规则：优先轻量 Gemini（gemini-3.5-flash-lite / gemini-4-hydrogen），不开启 google_search grounding
+DEFAULT_GEMINI_CANDIDATES = [
+    "gemini-3.5-flash-lite",
+    "gemini-3.8-flash",
+    "gemini-4-hydrogen",
+]
 
-def _call_gemini(prompt: str) -> str | None:
+
+def _call_gemini(prompt: str) -> tuple[str | None, str | None]:
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
     if not api_key:
-        return None
-    # 遵循用户规则：优先轻量 Gemini，且严禁默认开启 google_search grounding 防免费版 429
-    model = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+        return None, None
+
+    custom_model = os.getenv("GEMINI_MODEL", "").strip()
+    candidates = [custom_model] if custom_model else list(DEFAULT_GEMINI_CANDIDATES)
+
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {"temperature": 0.25, "maxOutputTokens": 450},
+        "generationConfig": {
+            "temperature": 0.25,
+            "maxOutputTokens": 1024,
+        },
     }
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            parts = data["candidates"][0]["content"]["parts"]
-            return "".join(p.get("text", "") for p in parts).strip() or None
-    except Exception:
-        return None
+    raw_body = json.dumps(payload).encode("utf-8")
+
+    for model in candidates:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        req = urllib.request.Request(
+            url,
+            data=raw_body,
+            headers={
+                "Content-Type": "application/json",
+                "x-goog-api-key": api_key,
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=25) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                candidates_arr = data.get("candidates") or []
+                if not candidates_arr:
+                    print(f"[WARN] Gemini ({model}) 无候选返回，尝试下一模型")
+                    continue
+                parts = candidates_arr[0].get("content", {}).get("parts", [])
+                # 排除思考片段(thought=True)，只取正式输出文本
+                text = "".join(
+                    p.get("text", "") for p in parts if not p.get("thought")
+                ).strip()
+                if text:
+                    print(f"[OK] Gemini 宏观点评生成成功 ({model}, {len(text)} 字)")
+                    return text, model
+        except urllib.error.HTTPError as exc:
+            err_msg = exc.read().decode("utf-8", errors="ignore")[:220]
+            print(f"[WARN] Gemini ({model}) HTTP {exc.code}: {err_msg}")
+        except Exception as exc:
+            print(f"[WARN] Gemini ({model}) 调用异常: {exc}")
+
+    return None, None
 
 
 def _call_deepseek(prompt: str) -> str | None:
@@ -43,11 +76,14 @@ def _call_deepseek(prompt: str) -> str | None:
     payload = {
         "model": os.getenv("DEEPSEEK_MODEL", "deepseek-chat"),
         "messages": [
-            {"role": "system", "content": "你是服务中国大陆个人投资者的首席宏观与固收资产配置专家，输出简洁直接、严谨保守。"},
+            {
+                "role": "system",
+                "content": "你是服务中国大陆个人投资者的首席宏观与固收资产配置专家，输出简洁直接、严谨保守。",
+            },
             {"role": "user", "content": prompt},
         ],
         "temperature": 0.25,
-        "max_tokens": 450,
+        "max_tokens": 500,
     }
     req = urllib.request.Request(
         url,
@@ -62,7 +98,8 @@ def _call_deepseek(prompt: str) -> str | None:
         with urllib.request.urlopen(req, timeout=25) as resp:
             data = json.loads(resp.read().decode("utf-8"))
             return data["choices"][0]["message"]["content"].strip() or None
-    except Exception:
+    except Exception as exc:
+        print(f"[WARN] DeepSeek 调用异常: {exc}")
         return None
 
 
@@ -91,9 +128,9 @@ def enhance_summary_if_configured(
         f"请直接输出结论，不客套，突出最大风险点与最关键执行动作。"
     )
 
-    ai_text = _call_gemini(prompt)
+    ai_text, used_model = _call_gemini(prompt)
     if ai_text:
-        return ai_text, "gemini-enhanced"
+        return ai_text, f"gemini:{used_model}"
 
     ai_text = _call_deepseek(prompt)
     if ai_text:
